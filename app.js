@@ -1,3 +1,5 @@
+import { layoutNextLine, prepareWithSegments } from "./vendor/pretext/layout.js";
+
 const BIOGRAPHY = `A promise runs through the room like a pulse: steady, devoted, impossible to shake loose. This is the language of staying, of loyalty spoken with complete conviction, of someone saying they will not disappear when the lights change or the mood turns uncertain. It is a vow to remain warm, present, and unmistakably sincere, carried on top of bright drums, glossy synths, and a rhythm that refuses to sit still. The voice at the center keeps circling the same emotional gravity: trust, reassurance, constancy, and a kind of dramatic commitment that is both earnest and playfully oversized. Every phrase pushes toward the same idea again and again, that love should feel reliable, that care should be obvious, that affection should arrive with momentum instead of hesitation. The sentiment builds into a loop of devotion, an anthem of reassurance dressed in pop exuberance, where every return of the melody feels like another promise made in public. What lingers is not only the hook but the attitude behind it: wholehearted, theatrical, direct, and strangely timeless. Even without quoting the original lines, the feeling is immediately recognizable, a swirl of affection, certainty, charm, and rhythm that turns emotional reassurance into spectacle.
 
 The energy keeps widening with each pass. The mood is faithful, dramatic, and almost ceremonial in the way it repeats its devotion. Nothing in it is quiet or tentative. The beat keeps lifting the words forward, giving every reassurance a little more shine, every emotional promise a little more velocity, every declaration a little more scale. It does not whisper comfort; it delivers it in bright color, with a rhythm built to keep moving. That is part of why the song lasts. Its emotion is plainspoken, but its presentation is huge. It takes something intimate and lets it live in public, where it can loop, echo, and become collective.
@@ -56,6 +58,7 @@ let rowEdges = null;
 let overlayTick = 0;
 let isStarting = false;
 let lastScrollTime = 0;
+const preparedTextCache = new Map();
 
 const offscreen = document.createElement("canvas");
 const offscreenContext = offscreen.getContext("2d", { willReadFrequently: true });
@@ -291,53 +294,44 @@ function computeRowEdges(displayWidth, displayHeight, offsetX) {
   return { left, right, rows, charWidth, charHeight, offsetX };
 }
 
-function layoutWords(text, font, maxWidth) {
-  textContext.font = font;
-  const words = text.split(/\s+/);
-  const lines = [];
-  let current = "";
-
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (!current || textContext.measureText(candidate).width <= maxWidth) current = candidate;
-    else {
-      lines.push(current);
-      current = word;
-    }
+function getPreparedText(text, font) {
+  const key = `${font}::${text}`;
+  let prepared = preparedTextCache.get(key);
+  if (!prepared) {
+    prepared = prepareWithSegments(text, font);
+    preparedTextCache.set(key, prepared);
   }
-  if (current) lines.push(current);
+  return prepared;
+}
+
+function layoutTextLines(text, font, maxWidth) {
+  const prepared = getPreparedText(text, font);
+  const lines = [];
+  let cursor = { segmentIndex: 0, graphemeIndex: 0 };
+
+  while (true) {
+    const line = layoutNextLine(prepared, cursor, maxWidth);
+    if (line === null) break;
+    lines.push(line.text);
+    cursor = line.end;
+  }
+
   return lines;
 }
 
 function drawParagraphRow(state, x, y, width) {
-  if (width < 90 || state.index >= state.lines.length) return;
-
-  let line = state.lines[state.index];
-  if (textContext.measureText(line).width <= width) {
-    textContext.fillText(line, x, y);
-    state.index += 1;
+  if (width < 90 || state.done) return;
+  const line = layoutNextLine(state.prepared, state.cursor, width);
+  if (line === null) {
+    state.done = true;
     return;
   }
-
-  const words = line.split(" ");
-  let fitted = "";
-  let consumed = 0;
-  for (const word of words) {
-    const candidate = fitted ? `${fitted} ${word}` : word;
-    if (!fitted || textContext.measureText(candidate).width <= width) {
-      fitted = candidate;
-      consumed += 1;
-    } else break;
-  }
-
-  if (!fitted) return;
-  textContext.fillText(fitted, x, y);
-  state.lines[state.index] = words.slice(consumed).join(" ");
-  if (!state.lines[state.index]) state.index += 1;
+  textContext.fillText(line.text, x, y);
+  state.cursor = line.end;
 }
 
 function drawBiographyFlow(state, startY, endY, lineHeight, margin, dropCapOffset, silhouette) {
-  for (let y = startY; y < endY && state.index < state.lines.length; y += lineHeight) {
+  for (let y = startY; y < endY && !state.done; y += lineHeight) {
     const row = Math.max(0, Math.min(
       Math.max(0, silhouette.rows - 1),
       Math.floor(y / Math.max(1, silhouette.charHeight || 1))
@@ -353,7 +347,7 @@ function drawBiographyFlow(state, startY, endY, lineHeight, margin, dropCapOffse
     const leftWidth = Math.max(0, leftBoundary - leftStart);
     drawParagraphRow(state, leftStart, y, leftWidth);
 
-    if (state.index >= state.lines.length || !hasSilhouette) continue;
+    if (state.done || !hasSilhouette) continue;
 
     const rightStart = silhouette.offsetX + silhouette.right[row] * silhouette.charWidth + 22;
     const rightWidth = Math.max(0, window.innerWidth - margin - rightStart);
@@ -380,7 +374,7 @@ function drawOverlay() {
   const titleLineGap = isMobile ? 20 : 40;
   textContext.font = titleFont;
   textContext.fillStyle = COLORS.heading;
-  const titleLines = layoutWords(TITLE, titleFont, contentWidth);
+  const titleLines = layoutTextLines(TITLE, titleFont, contentWidth);
   titleLines.forEach((line, index) => {
     textContext.fillText(line, margin, 14 + index * titleLineGap);
   });
@@ -396,7 +390,7 @@ function drawOverlay() {
   const subtitleFont = `italic ${isMobile ? 11 : 14}px Georgia, "Palatino Linotype", Palatino, serif`;
   textContext.font = subtitleFont;
   textContext.fillStyle = COLORS.muted;
-  const subtitleLines = layoutWords(SUBTITLE, subtitleFont, contentWidth);
+  const subtitleLines = layoutTextLines(SUBTITLE, subtitleFont, contentWidth);
   const subtitleTop = titleBottom + (isMobile ? 10 : 12);
   subtitleLines.forEach((line, index) => {
     textContext.fillText(line, margin, subtitleTop + index * (isMobile ? 14 : 18));
@@ -422,8 +416,9 @@ function drawOverlay() {
   textContext.font = bodyFont;
   textContext.fillStyle = COLORS.text;
   const state = {
-    lines: layoutWords(BIOGRAPHY.slice(1), bodyFont, isMobile ? 220 : 420),
-    index: 0
+    prepared: getPreparedText(BIOGRAPHY.slice(1), bodyFont),
+    cursor: { segmentIndex: 0, graphemeIndex: 0 },
+    done: false
   };
   const silhouette = rowEdges || {
     left: new Int16Array(0),
