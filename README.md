@@ -1,4 +1,4 @@
-# music-dance-web
+# BeatCanvas
 
 An interactive one-screen web experiment inspired by the visual structure of `rick.dhr.wtf`, rebuilt as a static site with a WebGL ASCII silhouette, local video/audio assets, and an editorial text overlay.
 
